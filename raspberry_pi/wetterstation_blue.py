@@ -68,16 +68,15 @@ class IAQTracker:
         vapor_pressure = (rh / 100.0) * sat_vapor_pressure
         return (216.7 * vapor_pressure) / (273.15 + temp_c)
 
-    def update(self, gas_kohm: float, temp_c: float, rel_humidity: float):
+    def update(self, gas_ohm: float, temp_c: float, rel_humidity: float):
         """
-        Gibt (iaq_percent, aqi_int) zurück:
+        Erwartet den BME680-Gaswiderstand in Ohm und gibt (iaq_percent, aqi_int) zurück:
         - iaq_percent: 0.0–100.0 % (höher = sauberere Luft)
         - aqi_int: int-Wert für die Datenbank (0–500 bei IAQ_SCALE_500=True, sonst 0–100)
         """
-        if gas_kohm <= 0.0:
+        if gas_ohm <= 0.0:
             return 0.0, 0
 
-        gas_ohm = gas_kohm * 1000.0
         hum_abs = self._absolute_humidity(temp_c, rel_humidity)
         comp_gas = gas_ohm * math.exp(self.ph_slope * hum_abs)
 
@@ -118,9 +117,9 @@ def upload_data(data):
     humidity = float(data.get("humidity", 0.0))
     uv = float(data.get("uv", 0.0))
     pressure = float(data.get("pressure", 0.0))
-    gas_kohm = float(data.get("aqi", 0.0))
+    gas_ohm = float(data.get("aqi", 0.0))
 
-    iaq_percent, aqi_int = iaq_tracker.update(gas_kohm, temp, humidity)
+    iaq_percent, aqi_int = iaq_tracker.update(gas_ohm, temp, humidity)
     data["aqi"] = aqi_int
 
     print("--- EMPFANGENE MESSDATEN ---")
@@ -128,7 +127,7 @@ def upload_data(data):
     print(f"UV-Index:          {uv:.1f}")
     print(f"Temperatur:        {temp:.1f} °C")
     print(f"Luftdruck:         {pressure:.1f} hPa")
-    print(f"Gaswiderstand:     {gas_kohm:.1f} kOhm")
+    print(f"Gaswiderstand:     {gas_ohm:.1f} Ohm ({gas_ohm / 1000.0:.1f} kOhm)")
     print(f"Luftqualität:      {iaq_percent:.1f} % -> AQI: {aqi_int}\n")
 
     data["recorded_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

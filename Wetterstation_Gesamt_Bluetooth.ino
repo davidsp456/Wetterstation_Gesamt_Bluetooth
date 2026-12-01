@@ -7,12 +7,12 @@
 #include <BLE2902.h>
 #include <esp_sleep.h>
 
-// BLE-Konfiguration (UUIDs werden später auch im Python-Skript verwendet)
+// BLE-Konfiguration
 const char* DEVICE_NAME         = "ESP32-Wetterstation";
 const char* SERVICE_UUID        = "4fafc201-1fb5-459e-8fcc-c5c9c331914b";
 const char* CHARACTERISTIC_UUID = "beb5483e-36e1-4688-b7f5-ea07361b26a8";
 
-// Energie- und Zeit-Einstellungen (nach Bedarf anpassbar)
+// Energie- und Zeit-Einstellungen
 const uint32_t SLEEP_SECONDS        = 60;    // Deep-Sleep-Dauer in Sekunden (z. B. 60 oder 300)
 const unsigned long BLE_TIMEOUT_MS  = 20000; // Max. Wartezeit auf eine BLE-Verbindung (20 s)
 const unsigned long BLE_CONN_MAX_MS = 15000; // Max. Dauer einer aktiven Verbindung (15 s)
@@ -70,7 +70,7 @@ void setup() {
   // 1. Pin initialisieren
   pinMode(PIN_GUVA_S12SD, INPUT);
 
-  // 2. I2C und BME680 mit Wiederholungsversuchen starten
+  // 2. I2C und BME680 initialisieren (5 Versuche)
   Wire.begin();
   int retries = 0;
   while (!bmeInitialized && retries < 5) {
@@ -164,7 +164,7 @@ String buildSensorJsonAndLog() {
     gas = 0.0;
   }
 
-  // JSON-String erstellen (exakt gleiches Format wie bisher)
+  // JSON-String erstellen
   String jsonPayload = "{";
   jsonPayload += "\"humidity\":" + String(humidity, 1) + ",";
   jsonPayload += "\"uv\":" + String(uv, 1) + ",";
@@ -183,7 +183,7 @@ String buildSensorJsonAndLog() {
   Serial.print("Temperatur:       "); Serial.print(temp, 1);     Serial.println(" °C");
   Serial.print("Luftfeuchtigkeit: "); Serial.print(humidity, 1); Serial.println(" %");
   Serial.print("Luftdruck:        "); Serial.print(press, 1);    Serial.println(" hPa");
-  Serial.print("Gas (AQI):        "); Serial.print(gas, 1);      Serial.println(" kOhm");
+  Serial.print("Gas (AQI):        "); Serial.print(gas, 1);      Serial.println(" Ohm");
   Serial.print("UV-Index:         "); Serial.println(uv, 1);
   Serial.println("-----------------");
   Serial.print("JSON: ");
@@ -194,7 +194,7 @@ String buildSensorJsonAndLog() {
 
 void startBLE(const String &jsonPayload) {
   BLEDevice::init(DEVICE_NAME);
-  BLEDevice::setMTU(256); // Ausreichend für das komplette JSON in einem Paket
+  BLEDevice::setMTU(256);
 
   pServer = BLEDevice::createServer();
   pServer->setCallbacks(new WeatherServerCallbacks());
@@ -207,7 +207,7 @@ void startBLE(const String &jsonPayload) {
   pCharacteristic->addDescriptor(new BLE2902());
   pCharacteristic->setCallbacks(new WeatherCharacteristicCallbacks());
 
-  // Rohbytes übergeben -> kompatibel mit ESP32 Arduino Core 2.x UND 3.x
+  // Rohbytes übergeben
   pCharacteristic->setValue((uint8_t*)jsonPayload.c_str(), jsonPayload.length());
 
   pService->start();
@@ -262,7 +262,7 @@ bool readBME680Data(float &temp, float &humidity, float &pressure, float &gas) {
     temp     = bme.temperature;
     humidity = bme.humidity;
     pressure = bme.pressure / 100.0;
-    gas      = bme.gas_resistance / 1000.0;
+    gas      = bme.gas_resistance;
     return true;
   }
   return false;
