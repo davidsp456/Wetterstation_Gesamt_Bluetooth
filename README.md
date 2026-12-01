@@ -14,11 +14,13 @@ Stromsparende Wetterstation auf Basis eines **Joy-IT NodeMCU ESP32** und eines *
 | **BME680** | Temperatur (°C), Luftfeuchtigkeit (%), Luftdruck (hPa), Gaswiderstand (kΩ) | I2C (`SDA` → GPIO 21, `SCL` → GPIO 22, `VCC` → 3,3 V, `GND` → GND) |
 | **GUVA-S12SD** | UV-Index | Analog (`OUT` → GPIO 32, `VCC` → 3,3 V, `GND` → GND) |
 
-## JSON-Datenformat
+## JSON-Datenformat (ESP32 → Raspberry Pi)
 
 ```json
 {"humidity":48.2,"uv":0.0,"temperature":22.4,"pressure":1013.2,"aqi":85.3}
 ```
+
+Der ESP32 überträgt unter `"aqi"` den rohen BME680-Gaswiderstand in kΩ. Das Raspberry-Pi-Skript rechnet diesen Wert mithilfe der Feuchtigkeitskompensation und rollierenden Frischluft-Baseline (Algorithmus nach [thstielow/raspi-bme680-iaq](https://github.com/thstielow/raspi-bme680-iaq)) in einen ganzzahligen AQI-/IAQ-Wert um (Standard: `0–500` mit `0` = sehr gut; über `IAQ_SCALE_500 = False` optional auf `0–100 %` umschaltbar) und speichert die Baseline lokal in `iaq_baseline.json`.
 
 ## Einrichtung
 

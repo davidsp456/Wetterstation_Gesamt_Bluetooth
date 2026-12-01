@@ -1,5 +1,6 @@
 import asyncio
 import json
+import math
 import os
 from datetime import datetime, timezone
 
@@ -20,6 +21,88 @@ COOLDOWN_AFTER_SUCCESS = 5.0  # Kurz warten, bis der ESP32 sicher im Deep Sleep 
 VERCEL_API_URL = os.environ.get("WEATHER_API_URL", "https://deine-api.vercel.app/api/ingest")
 API_KEY = os.environ.get("WEATHER_API_KEY", "DEIN_API_KEY")
 
+# IAQ-/AQI-Berechnung (Algorithmus basierend auf thstielow/raspi-bme680-iaq)
+IAQ_PH_SLOPE = 0.03          # Feuchtigkeitskompensation (Standard aus raspi-bme680-iaq)
+IAQ_HISTORY_SIZE = 144       # Rollierendes Fenster für Baseline (z. B. 144 x 30 Min. = 3 Tage)
+IAQ_SCALE_500 = True         # True: 0–500 (0 = sehr gut), False: 0–100 % (100 = sehr gut)
+IAQ_STATE_FILE = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "iaq_baseline.json"
+)
+
+
+class IAQTracker:
+    """
+    Berechnet einen feuchtigkeitskompensierten IAQ-/AQI-Wert aus den BME680-Rohdaten.
+    Algorithmus inspiriert von thstielow/raspi-bme680-iaq, angepasst für Deep-Sleep-Intervalle
+    mit persistenter Baseline-Speicherung über Neustarts hinweg.
+    """
+
+    def __init__(self, ph_slope=IAQ_PH_SLOPE, history_size=IAQ_HISTORY_SIZE, state_file=IAQ_STATE_FILE):
+        self.ph_slope = ph_slope
+        self.history_size = history_size
+        self.state_file = state_file
+        self.gas_cal_data = self._load_state()
+
+    def _load_state(self):
+        try:
+            with open(self.state_file, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            if isinstance(saved, list):
+                return [float(v) for v in saved if isinstance(v, (int, float)) and v > 0][-self.history_size:]
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+        return []
+
+    def _save_state(self):
+        try:
+            with open(self.state_file, "w", encoding="utf-8") as f:
+                json.dump(self.gas_cal_data, f)
+        except OSError as e:
+            print("Hinweis: IAQ-Baseline konnte nicht gespeichert werden:", e)
+
+    @staticmethod
+    def _absolute_humidity(temp_c: float, rel_humidity: float) -> float:
+        """Absolute Luftfeuchtigkeit in g/m^3 über die Magnus-Formel."""
+        rh = max(0.0, min(100.0, rel_humidity))
+        sat_vapor_pressure = 6.112 * math.exp((17.62 * temp_c) / (243.12 + temp_c))
+        vapor_pressure = (rh / 100.0) * sat_vapor_pressure
+        return (216.7 * vapor_pressure) / (273.15 + temp_c)
+
+    def update(self, gas_kohm: float, temp_c: float, rel_humidity: float):
+        """
+        Gibt (iaq_percent, aqi_int) zurück:
+        - iaq_percent: 0.0–100.0 % (höher = sauberere Luft)
+        - aqi_int: int-Wert für die Datenbank (0–500 bei IAQ_SCALE_500=True, sonst 0–100)
+        """
+        if gas_kohm <= 0.0:
+            return 0.0, 0
+
+        gas_ohm = gas_kohm * 1000.0
+        hum_abs = self._absolute_humidity(temp_c, rel_humidity)
+        comp_gas = gas_ohm * math.exp(self.ph_slope * hum_abs)
+
+        self.gas_cal_data.append(comp_gas)
+        if len(self.gas_cal_data) > self.history_size:
+            self.gas_cal_data = self.gas_cal_data[-self.history_size:]
+        self._save_state()
+
+        # Mittelwert der bis zu 3 höchsten Werte als stabile Frischluft-Obergrenze
+        top_values = sorted(self.gas_cal_data, reverse=True)[:3]
+        gas_ceiling = sum(top_values) / len(top_values)
+
+        ratio = min(comp_gas / gas_ceiling, 1.0)
+        iaq_percent = (ratio ** 2) * 100.0
+
+        if IAQ_SCALE_500:
+            aqi_int = int(round((100.0 - iaq_percent) * 5.0))
+        else:
+            aqi_int = int(round(iaq_percent))
+
+        return iaq_percent, aqi_int
+
+
+iaq_tracker = IAQTracker()
+
 
 def match_esp32(device, adv_data):
     """Erkennt den ESP32 zuverlässig über Service-UUID oder Gerätenamen."""
@@ -31,16 +114,22 @@ def match_esp32(device, adv_data):
 
 
 def upload_data(data):
-    print("--- EMPFANGENE MESSDATEN ---")
-    print(f"Luftfeuchtigkeit:  {data.get('humidity', 0.0)} % rF")
-    print(f"UV-Index:          {data.get('uv', 0.0)}")
-    print(f"Temperatur:        {data.get('temperature', 0.0)} °C")
-    print(f"Luftdruck:         {data.get('pressure', 0.0)} hPa")
-    print(f"Luftverschmutzung: {data.get('aqi', 0.0)} kOhm\n")
+    temp = float(data.get("temperature", 0.0))
+    humidity = float(data.get("humidity", 0.0))
+    uv = float(data.get("uv", 0.0))
+    pressure = float(data.get("pressure", 0.0))
+    gas_kohm = float(data.get("aqi", 0.0))
 
-    # Wandel aqi Float in Int um
-    if "aqi" in data and data["aqi"] is not None:
-        data["aqi"] = int(float(data["aqi"]))
+    iaq_percent, aqi_int = iaq_tracker.update(gas_kohm, temp, humidity)
+    data["aqi"] = aqi_int
+
+    print("--- EMPFANGENE MESSDATEN ---")
+    print(f"Luftfeuchtigkeit:  {humidity:.1f} % rF")
+    print(f"UV-Index:          {uv:.1f}")
+    print(f"Temperatur:        {temp:.1f} °C")
+    print(f"Luftdruck:         {pressure:.1f} hPa")
+    print(f"Gaswiderstand:     {gas_kohm:.1f} kOhm")
+    print(f"Luftqualität:      {iaq_percent:.1f} % -> AQI: {aqi_int}\n")
 
     data["recorded_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
